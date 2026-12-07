@@ -1,0 +1,76 @@
+# Sparkled for Home Assistant
+
+A Home Assistant integration for the Sparkled LED wall controller (a
+standalone ESP32-C6 box: its own access point, a plain WebSocket front door on
+port 81, a wall of RGB fairy lights driven as one canvas).
+
+One `light` entity turns the wall on and off over the controller's own stored cycle, plus a read of the engine's numbers.
+You switch the wall in an automation or by asking your assistant; what it plays is still whatever the panel scheduled on the box.
+
+Planned next: pattern control (the controller's cloud patterns as HA effects), then brightness and friends.
+
+## What you get
+
+- Setup via a config flow: the controller's home-network address and port 81.
+- `light.sparkled`: on = the wall runs its own stored cycle; off = the
+  engine stopped (the wall stays black through a power cycle, by design).
+  Toggle state settles instantly: the last on/off command is what the light
+  reports, and the controller's own freshly-completed engine window confirms
+  it on the next poll (a stop leaves the last window reading valid for a few
+  seconds; without this, HA would briefly bounce the toggle back on).
+- Attributes on the light: `hz` (engine tick rate), `lamps`, `lit`,
+  `window_age_s` (seconds since the last completed engine window; it grows
+  while the engine is stopped), `build`, `ap` (the controller's AP name).
+
+## Install
+
+### HACS / Marketplace (recommended once this repo is public)
+
+Add this repository as a custom repository of type "Integration" in HACS
+(soon: Marketplace), then install "Sparkled". Restart Home Assistant.
+
+### Manual
+
+Copy `custom_components/sparkled/` (all files) into
+`<HA config>/custom_components/sparkled/`, restart Home Assistant, then
+Settings > Devices & Services > Add Integration > "Sparkled".
+
+## Configure
+
+| field | what | default |
+|---|---|---|
+| host | the controller's home-network address | required |
+| name | what to call the device in HA | Sparkled |
+| port | the plain WebSocket front door | 81 |
+| poll | status-query interval in seconds (2-60) | 5 |
+
+The port is deliberate: `81` is the plain entrance and the only one this
+integration speaks; it never touches the TLS entrance or any certificate.
+
+## How it talks to the controller
+
+One WebSocket connection per configured box (`ws://<host>:81/ws`). On connect
+it sends the controller's `hello` greeting; on every poll it asks `patstat`
+and reads the last completed engine window: pattern id, tick rate, lamp
+counts, and the window age. A fresh age plus a valid pattern id means the
+engine is running; an age that grows without bound means it is stopped.
+- Light on: `{cmd:'cloudpat',cyc:1}` (resume the controller's own cycle).
+- Light off: `{cmd:'cloudpat',on:0}` (stop; the wall stays dark after a
+  power cycle, by controller design).
+
+## Self-check
+
+`selfcheck_mockbox.py` spins a mock controller that speaks the same wire
+shapes and drives the client through its handshake, a turn-on and a turn-off,
+asserting every command the client puts on the wire and every state it reads
+back:
+
+```
+python3 selfcheck_mockbox.py
+```
+
+Exit 0 = pass. It needs only `aiohttp`.
+
+## Licence
+
+MIT: see `LICENSE`.

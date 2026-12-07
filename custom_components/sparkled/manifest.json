@@ -1,0 +1,10 @@
+{
+  "domain": "sparkled",
+  "name": "Sparkled",
+  "config_flow": true,
+  "dependencies": [],
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "requirements": [],
+  "version": "0.1.2"
+}

@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "data": {
+          "host": "The box's home-network address (e.g. 192.168.0.238)",
+          "name": "What to call this wall in HA",
+          "port": "81 (the plain front door: never 443)",
+          "poll": "How often to ask the engine state (seconds)"
+        },
+        "errors": {
+          "cannot_connect": "The box did not answer. Check the address, and that the page itself loads on this network."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "poll": "How often to ask the engine state (seconds)"
+        }
+      }
+    }
+  }
+}
