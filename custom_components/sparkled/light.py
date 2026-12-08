@@ -1,23 +1,28 @@
-"""The light entity: on/off over the controller's own stored cycle.
+"""The light entity: on/off plus the controller's cloud patterns as effects.
 
-Turning on sends {cmd:'cloudpat',cyc:1}: the controller resumes ITS OWN stored
-pattern set and schedule (the panel's cycle machinery, untouched). Turning off
-sends {cmd:'cloudpat',on:0}. Pattern choice and brightness arrive later: those
-commands are deliberately not part of this release.
+Turning on without an effect sends {cmd:'cloudpat',cyc:1}: the controller
+resumes ITS OWN stored pattern set and schedule (the panel's cycle machinery,
+untouched). Turning on WITH an effect sends {cmd:'cloudpat',pat:<id>} for the
+matching wire id from PATTERNS. Turning off sends {cmd:'cloudpat',on:0}.
+Brightness arrives later on those same commands: it is deliberately not part of
+this release (and stays fenced out of the self-check's wire surface).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.components.light import ColorMode, LightEntity
+from homeassistant.components.light import ATTR_EFFECT, ColorMode, LightEntity, LightEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DEFAULT_NAME, DOMAIN
+from .const import DEFAULT_NAME, DOMAIN, PATTERNS
+
+NAME_BY_ID = dict(PATTERNS)
+ID_BY_NAME = {name: pid for pid, name in PATTERNS}
 
 
 async def async_setup_entry(
@@ -30,10 +35,11 @@ async def async_setup_entry(
 
 
 class SparkledLight(CoordinatorEntity, LightEntity):
-    """The wall as a plain on/off lamp over the controller's stored cycle."""
+    """The wall as an on/off lamp whose effects are the controller's patterns."""
 
     _attr_color_mode = ColorMode.ONOFF
     _attr_supported_color_modes = {ColorMode.ONOFF}
+    _attr_supported_features = LightEntityFeature.EFFECT
     _attr_name = None
 
     def __init__(self, hub, coordinator, entry: ConfigEntry) -> None:
@@ -55,6 +61,15 @@ class SparkledLight(CoordinatorEntity, LightEntity):
         return bool(self._hub.running)
 
     @property
+    def effect_list(self) -> list[str]:
+        return [name for _, name in PATTERNS]
+
+    @property
+    def effect(self) -> str | None:
+        # the pattern the wall is (commanded to be) painting; None when off
+        return NAME_BY_ID.get(self._hub.shown_pattern)
+
+    @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
         return {
@@ -67,8 +82,14 @@ class SparkledLight(CoordinatorEntity, LightEntity):
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        # the controller's own stored cycle: no pattern choice in this release
-        await self._hub.resume_cycle()
+        effect = kwargs.get(ATTR_EFFECT)
+        if effect is None:
+            # no effect chosen: the controller's own stored cycle
+            await self._hub.resume_cycle()
+        else:
+            pid = ID_BY_NAME.get(effect)
+            if pid is not None:  # unknown names are ignored, no unintended switch
+                await self._hub.set_pattern(pid)
         self.coordinator.async_update_listeners()
 
     async def async_turn_off(self, **kwargs: Any) -> None:

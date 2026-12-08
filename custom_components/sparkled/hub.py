@@ -52,13 +52,15 @@ class LedWallHub:
         self.lamps: int | None = None
         self.lit: int | None = None
 
-        # Commanded-state overlay. The box obeys cloudpat on:0/cyc:1 at once,
-        # but its last COMPLETED paint window keeps reading "running" for a few
-        # seconds afterwards, and with the read rule alone HA flips the light
-        # back on before the age grows past the threshold (the operator's
-        # on/off bounce, 8 Dec). So: the last command wins until the window
+        # Commanded-state overlay. The box obeys cloudpat on:0/cyc:1/pat:N at
+        # once, but its last COMPLETED paint window keeps reading the OLD
+        # state (fresh, and with the OLD pattern id) for a few seconds
+        # afterwards, and with the read rule alone HA flips the light back on
+        # before the age grows past the threshold (the operator's on/off
+        # bounce, 8 Dec). So: the last command wins until the window
         # observation agrees with it, or until this TTL lapses.
         self._cmd_pending: str | None = None  # "on" | "off"
+        self._cmd_pat: int | None = None  # the pattern a pattern command chose
         self._cmd_at: float = 0.0
         self.pending_ttl: float = 12.0  # two polls plus slack at the 5 s default
 
@@ -149,23 +151,45 @@ class LedWallHub:
         """pat id valid AND its window is fresh: age only grows when stopped.
 
         The commanded-state overlay sits on top: until the window observation
-        agrees with the last on/off command (or the TTL lapses), the last
-        command is what the light reports, so HA never bounces the toggle."""
+        agrees with the last command (or the TTL lapses), the last command is
+        what the light reports, so HA never bounces the toggle. A pattern
+        command also demands the window's pattern id match: a fresh window of
+        the OLD pattern is not yet an agreement (the stale-pattern bounce)."""
         observed = (self.pattern_id is not None and self.pattern_id >= 0
                     and self.window_age is not None and self.window_age <= AGE_RUNNING_MS)
         if self._cmd_pending is not None:
-            wanted = self._cmd_pending == "on"
-            if observed == wanted or time.monotonic() - self._cmd_at > self.pending_ttl:
+            if self._window_agrees(observed) or time.monotonic() - self._cmd_at > self.pending_ttl:
                 self._cmd_pending = None
+                self._cmd_pat = None
                 return observed
-            return wanted
+            return self._cmd_pending == "on"
         return observed
+
+    def _window_agrees(self, observed: bool) -> bool:
+        if self._cmd_pending == "off":
+            return not observed
+        if not observed:
+            return False
+        return self._cmd_pat is None or self.pattern_id == self._cmd_pat
+
+    @property
+    def shown_pattern(self) -> int | None:
+        """The pattern the wall should be painting, lag-filtered like running.
+
+        While a pattern command is pending, the window still reports the OLD
+        pattern, so the commanded id is what the entity shows; once the
+        observation confirms it (or the TTL lapses) the read-back takes over."""
+        if not self.running:
+            return None
+        if self._cmd_pending == "on" and self._cmd_pat is not None:
+            return self._cmd_pat
+        return self.pattern_id
 
     @property
     def state(self) -> dict[str, Any]:
         return {
             "running": self.running,
-            "pattern_id": self.pattern_id if self.running else None,
+            "pattern_id": self.shown_pattern,
             "hz": self.hz,
             "lamps": self.lamps,
             "lit": self.lit,
@@ -174,16 +198,24 @@ class LedWallHub:
 
     # ------------------------------------------------------------------ control
 
-    # COMMAND SURFACE: the on/off light is the only write surface so far.
-    # Coming later: pattern commands ({cmd:'cloudpat',pat:N}) and brightness
-    # ({'b':} on those commands); any brightness surface stays fenced out of
-    # the self-check's wire guards.
+    # COMMAND SURFACE: on/off = cloudpat cyc:1 / on:0, patterns = cloudpat
+    # pat:N. Brightness ({'b':} rides on those commands later) is deliberately
+    # not here and stays fenced out of the self-check's wire guards.
 
     async def resume_cycle(self) -> None:
         """Turn the wall ON over the controller's OWN stored cycle: the panel's
         cycle machinery, schedule and stored pattern set stay box-owned."""
         await self.send({"cmd": "cloudpat", "cyc": 1})
         self._cmd_pending = "on"
+        self._cmd_pat = None  # the box picks the patterns; no commanded id to confirm
+        self._cmd_at = time.monotonic()
+
+    async def set_pattern(self, pat: int) -> None:
+        """Start one cloud pattern by wire id (the engine runs on with that
+        pattern, so a pattern command is also a turn-on)."""
+        await self.send({"cmd": "cloudpat", "pat": pat})
+        self._cmd_pending = "on"
+        self._cmd_pat = pat
         self._cmd_at = time.monotonic()
 
     async def stop(self) -> None:
@@ -191,5 +223,6 @@ class LedWallHub:
         is a real off, not a suspended state."""
         await self.send({"cmd": "cloudpat", "on": 0})
         self._cmd_pending = "off"
+        self._cmd_pat = None
         self._cmd_at = time.monotonic()
 

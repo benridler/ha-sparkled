@@ -1,4 +1,4 @@
-"""The Sparkled integration: one read-only sensor per box, one ws socket."""
+"""The Sparkled integration: one light per box (on/off + cloud patterns), one ws socket."""
 
 from __future__ import annotations
 
