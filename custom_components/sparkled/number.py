@@ -10,7 +10,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, DWELL_MAX, DWELL_MIN, SPEED_MAX, SPEED_MIN
+from .const import (
+    DOMAIN,
+    DWELL_MAX,
+    DWELL_MIN,
+    SPEED_HA_MAX,
+    SPEED_HA_MIN,
+    SPEED_STEP,
+    box_to_ha_speed,
+    ha_to_box_speed,
+)
 from .entity import SparkledEntity
 
 
@@ -68,22 +77,26 @@ class _PatternNumber(SparkledEntity, NumberEntity, ABC):
 
 
 class SparkledSpeedNumber(_PatternNumber):
-    """Pattern speed: percent of the engine's pace, 50 = the 4x default (x0.08)."""
+    """Pattern speed as percent of the box's normal pace: 100 % = box 50, the page's 4.0x.
+
+    Coarse on purpose: 50 % steps, each one 25 box percent (2x of pace).
+    """
 
     _attr_name = "Speed"
-    _attr_native_min_value = SPEED_MIN
-    _attr_native_max_value = SPEED_MAX
-    _attr_native_step = 1
+    _attr_native_min_value = SPEED_HA_MIN
+    _attr_native_max_value = SPEED_HA_MAX
+    _attr_native_step = SPEED_STEP
     _attr_native_unit_of_measurement = "%"
 
     def __init__(self, hub, coordinator, entry: ConfigEntry) -> None:
         super().__init__(hub, coordinator, entry, "speed")
 
     def _value_for(self, pat: int) -> int | None:
-        return self._hub.speed_for(pat)
+        box_pct = self._hub.speed_for(pat)
+        return None if box_pct is None else box_to_ha_speed(box_pct)
 
     async def _write(self, pat: int, value: int) -> None:
-        await self._hub.set_pattern_speed(pat, value)
+        await self._hub.set_pattern_speed(pat, ha_to_box_speed(value))
 
 
 class SparkledDwellNumber(_PatternNumber):

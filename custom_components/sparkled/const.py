@@ -50,6 +50,26 @@ DWELL_MIN = 1
 DWELL_MAX = 600
 MINUTES_PER_DAY = 1440
 
+# The box's speed percent has 50 as its own default and what the page calls the
+# 4x pace. HA presents speed as a percent OF THAT NORMAL: 100 % = box 50 (4.0x),
+# in coarse 50 % steps; each step is 25 box percent, 2x of pace (50 % = 2.0x).
+SPEED_NORMAL = 50
+SPEED_STEP = 50
+SPEED_HA_MIN = 0
+SPEED_HA_MAX = SPEED_MAX * 100 // SPEED_NORMAL  # 800 %
+
+
+def ha_to_box_speed(ha_pct: int) -> int:
+    """Map HA's percent-of-normal onto the box's raw speed percent (0..400)."""
+    ha_pct = max(SPEED_HA_MIN, min(SPEED_HA_MAX, int(ha_pct)))
+    return round(ha_pct * SPEED_NORMAL / 100)
+
+
+def box_to_ha_speed(box_pct: int) -> int:
+    """Inverse of ha_to_box_speed: the box's raw percent as percent of normal."""
+    box_pct = max(SPEED_MIN, min(SPEED_MAX, int(box_pct)))
+    return round(box_pct * 100 / SPEED_NORMAL)
+
 
 def ha_to_box_brightness(ha: int) -> int:
     """Map Home Assistant's 1..255 brightness onto the box's 5..180 range."""

@@ -27,7 +27,7 @@ import types
 _pkg = types.ModuleType("sparkled")
 _pkg.__path__ = [str(Path(__file__).resolve().parents[0] / "custom_components" / "sparkled")]
 sys.modules["sparkled"] = _pkg
-from sparkled.const import PATTERNS  # noqa: E402
+from sparkled.const import PATTERNS, box_to_ha_speed, ha_to_box_speed  # noqa: E402
 from sparkled.hub import LedWallHub  # noqa: E402
 
 NPAT = len(PATTERNS)
@@ -305,6 +305,10 @@ async def main() -> int:
     STATE["live_b"] = True
 
     # speed and dwell: fresh cycle? read, edit one slot, live table write (no restart)
+    check("speed mapping: 100 % = the box's normal 50 (page 4.0x), 50 % steps",
+          ha_to_box_speed(100) == 50 and ha_to_box_speed(50) == 25 and ha_to_box_speed(200) == 100
+          and ha_to_box_speed(800) == 400 and ha_to_box_speed(0) == 0
+          and box_to_ha_speed(50) == 100 and box_to_ha_speed(25) == 50 and box_to_ha_speed(400) == 800)
     await hub.set_pattern_speed(11, 75)
     spd_msg = SENT[-1]
     check("speed write reads cycle? first and sends dwell+spd tables",

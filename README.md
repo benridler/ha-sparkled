@@ -26,8 +26,9 @@ A brightness change while the wall is playing goes live when the box firmware ha
   commanded pattern immediately and the next engine window confirms it (the
   same lag-overlay as the toggle, since the window still says the OLD pattern
   for one poll after a switch).
-- `number.sparkled_speed` and `number.sparkled_dwell`: the speed (0-400 %, 50
-  = the 4x default) and dwell (1-600 s) of the pattern currently showing.
+- `number.sparkled_speed` and `number.sparkled_dwell`: the speed of the pattern
+  currently showing, as a percentage of the box's normal pace (100 % = box 50,
+  the page's 4.0x, in 50 % steps), and its dwell (1-600 s).
   Writes are a read-modify-write of the controller's own 23-slot tables via
   `cycle?` then a live table update, so the running pattern is not restarted.
   Both go unavailable while the light is off.
