@@ -20,7 +20,8 @@ LOGGER = logging.getLogger(__package__)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    hub = LedWallHub(entry.data["host"], entry.data.get("port", 81))
+    # the options dialog can move the box: the address is options-over-data
+    hub = LedWallHub(entry.options.get("host", entry.data["host"]), entry.data.get("port", 81))
     try:
         await hub.connect()
     except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionError, OSError) as err:
