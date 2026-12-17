@@ -94,6 +94,10 @@ class LedWallHub:
         # What the last command drove: "pat" (one pattern), "cycle" (the box's
         # stored set) or None when stopped. Brightness changes re-issue it.
         self._mode: str | None = None
+        # Whether this box accepts the live-brightness message ({cloudpat, b}):
+        # None = not probed yet on this connection, True = yes, False = old
+        # firmware refused it, stop probing until the next connect.
+        self._live_b: bool | None = None
         # Table edits are refresh-cycle? + edit + send; without a lock two
         # concurrent writes would each edit a read taken before the other's
         # edit and the second send would silently revert the first on the box.
@@ -128,6 +132,7 @@ class LedWallHub:
             raise ConnectionError(f"no hello: {hello}")
         self.rig = {k: hello.get(k) for k in ("px", "nStr", "nPerStr", "nStrSel", "ap", "bld")}
         LOGGER.debug("hello: %s", hello)
+        self._live_b = None  # a new connection probes the live-brightness shape again
         # seed the stored brightness and the cycle tables from the box; a box
         # that cannot answer this must still connect, the values refresh later
         try:
@@ -291,14 +296,27 @@ class LedWallHub:
         self.brightness = max(BOX_B_MIN, min(BOX_B_MAX, int(box_b)))
 
     async def set_brightness(self, box_b: int) -> None:
-        """Brightness change while on: re-issue what was last driven so the box takes the new b.
+        """Brightness change while on: live if the box takes it, else re-issue the last start.
 
-        Today's firmware takes b only on a start command, so a single pattern
-        restarts its phase and a cycle restarts at its first member (the phone
-        page does the same). A wall started by someone else (the page) gets its
-        reported pattern re-issued instead. While off this only stores the value.
+        A box with the live-brightness branch (`cloudpat` carrying only b, see
+        LED_Controller PR #5) applies the new level on the next frame with no
+        restart. Older firmware refuses that message shape ("no cloud"); the
+        first refusal falls back to re-issuing the last driven start (a single
+        pattern restarts its phase, a cycle restarts at its first member, same
+        as the phone page), and the probe result is remembered per connection.
+        While off this only stores the value for the next start.
         """
         self.stage_brightness(box_b)
+        if not self.running:
+            return
+        if self._live_b is not False:
+            resp = await self.send({"cmd": "cloudpat", "b": self.brightness})
+            if resp.get("ok") and "b" in resp:
+                self._live_b = True
+                return
+            # old firmware: the b-only shape lands in the start branch and is refused
+            LOGGER.info("live brightness refused (%s); falling back to a start re-issue", resp.get("err"))
+            self._live_b = False
         if self._mode == "pat" and self.last_pat is not None:
             await self.set_pattern(self.last_pat)
         elif self._mode == "cycle":

@@ -33,7 +33,7 @@ from sparkled.hub import LedWallHub  # noqa: E402
 NPAT = len(PATTERNS)
 STATE = {"pat": -1, "hz": 0, "avg": 0.0, "max": 0.0, "lamps": 381, "lit": 240,
          "stale_left": 0, "lag_pat": -1, "lag_left": 0,
-         "b": 179, "dwell": [10] * NPAT, "speeds": [50] * NPAT,
+         "b": 179, "dwell": [10] * NPAT, "speeds": [50] * NPAT, "live_b": True,
          "sch": [[0, 1110, 1080], [0, 480, 1320]]}
 SENT = []
 
@@ -96,7 +96,19 @@ async def box_ws(request: web.Request) -> web.WebSocketResponse:
                     STATE["sch"][idx][2] = int(data["stop"]) % 1440
             await ws.send_str(json.dumps({"ok": True, "id": data["id"], "idx": idx, "mins": 0}))
         elif cmd == "cloudpat":
-            if keys == {"on"} and data.get("on") == 0:
+            if keys == {"b"}:
+                # live brightness (LED_Controller PR #5): a b-only message takes
+                # the level without a restart; older firmware refuses it
+                if not STATE["live_b"]:
+                    SENT[-1]["__REFUSED__"] = "old firmware has no live-b shape"
+                    await ws.send_str(json.dumps({"ok": False, "id": data["id"], "err": "no cloud"}))
+                elif not (5 <= int(data["b"]) <= 180):
+                    SENT[-1]["__FORBIDDEN__"] = "live brightness b outside 5..180"
+                    await ws.send_str(json.dumps({"ok": True, "id": data["id"]}))
+                else:
+                    STATE["b"] = int(data["b"])
+                    await ws.send_str(json.dumps({"ok": True, "id": data["id"], "b": STATE["b"]}))
+            elif keys == {"on"} and data.get("on") == 0:
                 # on:0: the engine stops for real, while the last completed
                 # window keeps reading fresh for 2 more polls
                 STATE["stale_left"] = 2
@@ -234,19 +246,21 @@ async def main() -> int:
     check("the window confirms the resumed pattern and the overlay clears",
           hub.running and hub.state["pattern_id"] == 11 and hub._cmd_pending is None)
 
-    # brightness while a single pattern runs: re-issue pat:N with the new b
+    # brightness while a single pattern runs: the live b-only message, NO restart
     await hub.set_brightness(90)
-    check("brightness change over a pattern re-issues pat:11 with b 90",
-          SENT[-1] == {"cmd": "cloudpat", "pat": 11, "b": 90} and hub.brightness == 90)
+    check("brightness over a live-capable box is the b-only cloudpat, no restart",
+          SENT[-1] == {"cmd": "cloudpat", "b": 90} and hub.brightness == 90 and hub._live_b is True)
+    check("the pattern keeps running untouched (no pat/cyc re-issue)",
+          hub.state["pattern_id"] == 11 and hub._cmd_pending is None)
     await hub.poll()
     check("the pattern window confirms and the overlay clears", hub.state["pattern_id"] == 11 and hub._cmd_pending is None)
 
-    # brightness while the cycle runs: re-issue cyc:1 with the new b
+    # brightness while the cycle runs: live too
     await hub.resume_cycle()
     check("cycle start carries the changed brightness", SENT[-1] == {"cmd": "cloudpat", "cyc": 1, "b": 90})
     await hub.set_brightness(120)
-    check("brightness change over a cycle re-issues cyc:1 with b 120",
-          SENT[-1] == {"cmd": "cloudpat", "cyc": 1, "b": 120} and hub.brightness == 120)
+    check("brightness over a running cycle is live too (b-only, no cyc restart)",
+          SENT[-1] == {"cmd": "cloudpat", "b": 120} and hub.brightness == 120)
     await hub.poll()
 
     # brightness while stopped only stores the value; the next start carries it
@@ -262,12 +276,33 @@ async def main() -> int:
           SENT[-1] == {"cmd": "cloudpat", "pat": 11, "b": 140})
     await hub.poll()
 
-    # a wall started by someone else (the page): the reported pattern is re-issued
+    # a wall started by someone else (the page): live b works regardless of mode
     hub._mode = None
     await hub.set_brightness(100)
-    check("a wall HA did not start gets its reported pattern re-issued with b",
-          SENT[-1] == {"cmd": "cloudpat", "pat": 11, "b": 100} and hub.state["pattern_id"] == 11)
+    check("a wall HA did not start still takes the live b-only brightness",
+          SENT[-1] == {"cmd": "cloudpat", "b": 100} and hub.state["pattern_id"] == 11)
     await hub.poll()
+
+    # old firmware (PRODUCT-0491): the b-only shape is refused ("no cloud"), the
+    # hub falls back to re-issuing the last driven start, then remembers the
+    # refusal for this connection so later drags do not probe again
+    STATE["live_b"] = False
+    hub._live_b = None
+    before_len = len(SENT)
+    await hub.set_brightness(115)
+    probe = {k: v for k, v in SENT[before_len].items() if not k.startswith("__")}
+    check("old firmware: live b refused, then the last driven pattern re-issued with b",
+          SENT[before_len].get("__REFUSED__") is not None
+          and probe == {"cmd": "cloudpat", "b": 115}
+          and SENT[before_len + 1] == {"cmd": "cloudpat", "pat": 11, "b": 115}
+          and hub._live_b is False)
+    await hub.poll()
+    before_len = len(SENT)
+    await hub.set_brightness(125)
+    check("the refusal is remembered: no second probe, straight to the re-issue",
+          len(SENT) == before_len + 1 and SENT[-1] == {"cmd": "cloudpat", "pat": 11, "b": 125})
+    await hub.poll()
+    STATE["live_b"] = True
 
     # speed and dwell: fresh cycle? read, edit one slot, live table write (no restart)
     await hub.set_pattern_speed(11, 75)

@@ -8,10 +8,11 @@ stored cycle ({cmd:'cloudpat',cyc:1,b:?}) before HA has ever driven a pattern
 start carries the brightness as b (box scale 5..180, mapped linearly onto HA's
 1..255). Turning off sends {cmd:'cloudpat',on:0}.
 
-Brightness changes: today's firmware takes b only on a start command, so a
-brightness change while on re-issues the last driven command with the new b
-(a single pattern restarts its phase, a cycle restarts at its first member,
-same as the phone page).
+Brightness changes: where the box has the live-brightness branch (`cloudpat`
+carrying only b) the new level applies on the next frame with no restart; on
+older firmware the hub falls back to re-issuing the last driven command with
+the new b (a single pattern restarts its phase, a cycle restarts at its first
+member, same as the phone page).
 """
 
 from __future__ import annotations

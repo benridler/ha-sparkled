@@ -6,7 +6,7 @@ port 81, a wall of RGB fairy lights driven as one canvas).
 
 The wall turns on and off over the controller's own stored cycle, you can pick any of the controller's cloud patterns as an effect on the light entity, and the light carries a brightness (mapped onto the controller's own 5-180 range).
 Pick no effect when turning on and the wall comes back on the pattern the integration itself last drove (the controller's own cycle only before HA has ever picked one); pick one and the engine runs it until you stop again or switch patterns.
-A brightness change while the wall is playing re-issues the last driven start command with the new brightness, so the animation restarts (today's firmware takes brightness only on a start command; the controller's own page does the same).
+A brightness change while the wall is playing goes live when the box firmware has the live-brightness message (`cloudpat` carrying only `b`): the new level lands on the next frame with no restart. On older firmware the hub falls back to re-issuing the last driven start command with the new brightness, which restarts the animation (a single pattern from its phase 0, a cycle at its first member); PRODUCT-0491 is still in that camp today.
 
 ## What you get
 
@@ -79,7 +79,7 @@ stopped.
   last drove, or `{cmd:'cloudpat',cyc:1,b:<b>}` (resume the controller's own
   cycle) before HA has ever picked one.
 - Light on with an effect: `{cmd:'cloudpat',pat:<id>,b:<b>}` (that pattern's wire id).
-- Brightness change while on: the same start command re-issued with the new `b`.
+- Brightness change while on: `{cmd:'cloudpat',b:<b>}` (live, no restart) when the box has the live-b branch; on older firmware that shape is refused and the last start is re-issued with the new `b`.
 - Light off: `{cmd:'cloudpat',on:0}` (stop; the wall stays dark after a
   power cycle, by controller design).
 - Speed / dwell: `{cmd:'cloudpat',dwell:[23],spd:[23]}` (live update, no restart).
