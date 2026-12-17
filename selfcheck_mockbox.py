@@ -167,6 +167,24 @@ async def main() -> int:
     check("the second window confirms the change and the overlay clears",
           hub.state["pattern_id"] == 11 and hub._cmd_pending is None)
 
+    # off/on over a driven pattern: the remembered pattern must come back, not
+    # the controller's cycle restart
+    await hub.stop()
+    check("turn-off keeps remembering the pattern it was driven with", hub.last_pat == 11)
+    await hub.poll()
+    check("the stopping window lags, the overlay still says OFF", not hub.running)
+    await hub.poll()
+    check("stale window #2: OFF holds through the second poll", not hub.running)
+    await hub.poll()
+    check("once the age grows, OFF is confirmed and the overlay clears",
+          not hub.running and hub._cmd_pending is None)
+    await hub.resume()
+    check("plain turn-on resumes the remembered pattern, exactly cloudpat pat:11",
+          SENT[-1] == {"cmd": "cloudpat", "pat": 11})
+    await hub.poll()
+    check("the window confirms the resumed pattern and the overlay clears",
+          hub.running and hub.state["pattern_id"] == 11 and hub._cmd_pending is None)
+
     # the fence: a brightness key on a pattern command is rejected by the
     # wire guard (brightness rides later on those same commands, never in
     # this release)

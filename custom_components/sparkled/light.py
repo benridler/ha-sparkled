@@ -1,9 +1,11 @@
 """The light entity: on/off plus the controller's cloud patterns as effects.
 
-Turning on without an effect sends {cmd:'cloudpat',cyc:1}: the controller
-resumes ITS OWN stored pattern set and schedule (the panel's cycle machinery,
-untouched). Turning on WITH an effect sends {cmd:'cloudpat',pat:<id>} for the
-matching wire id from PATTERNS. Turning off sends {cmd:'cloudpat',on:0}.
+Turning on without an effect resumes what the integration last drove: the
+matching pattern ({cmd:'cloudpat',pat:<id>}), or the controller's own stored
+cycle ({cmd:'cloudpat',cyc:1}) before HA has ever driven a pattern (the panel's
+cycle machinery, untouched). Turning on WITH an effect sends
+{cmd:'cloudpat',pat:<id>} for the matching wire id from PATTERNS. Turning off
+sends {cmd:'cloudpat',on:0}.
 Brightness arrives later on those same commands: it is deliberately not part of
 this release (and stays fenced out of the self-check's wire surface).
 """
@@ -84,8 +86,8 @@ class SparkledLight(CoordinatorEntity, LightEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         effect = kwargs.get(ATTR_EFFECT)
         if effect is None:
-            # no effect chosen: the controller's own stored cycle
-            await self._hub.resume_cycle()
+            # no effect chosen: resume the last driven pattern, else the cycle
+            await self._hub.resume()
         else:
             pid = ID_BY_NAME.get(effect)
             if pid is not None:  # unknown names are ignored, no unintended switch

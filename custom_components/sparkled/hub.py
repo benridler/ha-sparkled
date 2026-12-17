@@ -52,6 +52,13 @@ class LedWallHub:
         self.lamps: int | None = None
         self.lit: int | None = None
 
+        # The last pattern this integration left painting: a plain turn-on
+        # resumes it instead of restarting the controller's cycle at its first
+        # pattern. Cleared by nothing but a new pattern command (ponytail: if
+        # the panel stops the wall itself, an HA on still resumes this; the
+        # upgrade needs a wire surface that says who stopped or what changed).
+        self.last_pat: int | None = None
+
         # Commanded-state overlay. The box obeys cloudpat on:0/cyc:1/pat:N at
         # once, but its last COMPLETED paint window keeps reading the OLD
         # state (fresh, and with the OLD pattern id) for a few seconds
@@ -214,9 +221,19 @@ class LedWallHub:
         """Start one cloud pattern by wire id (the engine runs on with that
         pattern, so a pattern command is also a turn-on)."""
         await self.send({"cmd": "cloudpat", "pat": pat})
+        self.last_pat = pat
         self._cmd_pending = "on"
         self._cmd_pat = pat
         self._cmd_at = time.monotonic()
+
+    async def resume(self) -> None:
+        """Plain turn-on: back onto the pattern the integration last left
+        painting; before HA has ever driven a pattern, the controller's OWN
+        stored cycle (the panel's machinery stays box-owned then)."""
+        if self.last_pat is not None:
+            await self.set_pattern(self.last_pat)
+        else:
+            await self.resume_cycle()
 
     async def stop(self) -> None:
         """Stop the engine and clear the controller's stored intent: a HA off
