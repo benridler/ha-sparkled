@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
@@ -11,6 +13,8 @@ from homeassistant.data_entry_flow import FlowResult
 
 from .const import DEFAULT_NAME, DEFAULT_PORT, DEFAULT_POLL, DOMAIN
 from .hub import LedWallHub
+
+LOGGER = logging.getLogger(__name__)
 
 STEP_USER_SCHEMA = vol.Schema(
     {
@@ -22,18 +26,35 @@ STEP_USER_SCHEMA = vol.Schema(
 )
 
 
+async def _try_connect(host: str) -> tuple[dict[str, Any], str | None]:
+    """Connect + greet once: (hello, error_key), hello only set when the key is None.
+
+    The full exception goes to the log, because "typo'd address" and "the box
+    stalls a while before greeting" look the same on a form (the box IS slow
+    to greet sometimes: the operator's week of no-ack poll counts) and the
+    split matters. The form error is the coarse one: the socket would not open
+    (cannot_connect: address or network) vs the socket would not greet
+    (unresponsive: wait a beat and retry).
+    """
+    hub = LedWallHub(host, DEFAULT_PORT)
+    try:
+        hello = await hub.connect()
+        await hub.close()
+    except Exception as err:  # noqa: BLE001: any connect path, logged for the operator
+        LOGGER.warning("connect to ws://%s:%d/ws failed: %r", host, DEFAULT_PORT, err)
+        return {}, "cannot_connect" if isinstance(err, aiohttp.ClientError) else "unresponsive"
+    return hello, None
+
+
 class LedWallFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            hub = LedWallHub(user_input["host"], user_input.get("port", DEFAULT_PORT))
-            try:
-                hello = await hub.connect()
-                await hub.close()
-            except Exception:  # noqa: BLE001: any connect path, same message for the operator
-                errors["base"] = "cannot_connect"
+            hello, error = await _try_connect(user_input["host"])
+            if error:
+                errors["base"] = error
             else:
                 await self.async_set_unique_id(user_input["host"])
                 self._abort_if_unique_id_configured()
@@ -59,12 +80,9 @@ class LedWallOptionsHandler(config_entries.OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            hub = LedWallHub(user_input["host"], user_input.get("port", DEFAULT_PORT))
-            try:
-                await hub.connect()
-                await hub.close()
-            except Exception:  # noqa: BLE001: any connect path, same message for the operator
-                errors["base"] = "cannot_connect"
+            _, error = await _try_connect(user_input["host"])
+            if error:
+                errors["base"] = error
             else:
                 return self.async_create_entry(title="", data=user_input)
         # the form starts from what is configured: options override the setup data

@@ -9,7 +9,8 @@
           "poll": "How often to ask the engine state (seconds)"
         },
         "errors": {
-          "cannot_connect": "The box did not answer. Check the address, and that the page itself loads on this network."
+          "cannot_connect": "The box did not answer. Check the address, and that the page itself loads on this network.",
+          "unresponsive": "The box opened the connection but then stalled before greeting, which it is known to do under load. Wait a moment and try again before changing anything."
         }
       }
     }
@@ -22,7 +23,8 @@
           "poll": "How often to ask the engine state (seconds)"
         },
         "errors": {
-          "cannot_connect": "The box did not answer. Check the address, and that the page itself loads on this network."
+          "cannot_connect": "The box did not answer. Check the address, and that the page itself loads on this network.",
+          "unresponsive": "The box opened the connection but then stalled before greeting, which it is known to do under load. Wait a moment and try again before changing anything."
         }
       }
     }
