@@ -11,11 +11,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import DEFAULT_POLL, DOMAIN
 from .hub import LedWallHub
 
-PLATFORMS = ["light"]
+PLATFORMS = ["light", "number", "switch", "time"]
 LOGGER = logging.getLogger(__package__)
 
 
@@ -32,6 +33,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not hub.connected:
             await hub.close()
             await hub.connect()
+        # HA is the box's wall clock: every drv? poll carries this offset so
+        # the box's own schedule windows run on correct local time
+        offset = dt_util.now().utcoffset()
+        hub.tz_minutes = int(offset.total_seconds() // 60) if offset else 0
         try:
             await hub.poll()
         except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionError) as err:

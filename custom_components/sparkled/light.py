@@ -1,27 +1,30 @@
-"""The light entity: on/off plus the controller's cloud patterns as effects.
+"""The light entity: on/off, brightness and the controller's cloud patterns as effects.
 
 Turning on without an effect resumes what the integration last drove: the
-matching pattern ({cmd:'cloudpat',pat:<id>}), or the controller's own stored
-cycle ({cmd:'cloudpat',cyc:1}) before HA has ever driven a pattern (the panel's
-cycle machinery, untouched). Turning on WITH an effect sends
-{cmd:'cloudpat',pat:<id>} for the matching wire id from PATTERNS. Turning off
-sends {cmd:'cloudpat',on:0}.
-Brightness arrives later on those same commands: it is deliberately not part of
-this release (and stays fenced out of the self-check's wire surface).
+matching pattern ({cmd:'cloudpat',pat:<id>,b:?}), or the controller's own
+stored cycle ({cmd:'cloudpat',cyc:1,b:?}) before HA has ever driven a pattern
+(the panel's cycle machinery, untouched). Turning on WITH an effect sends
+{cmd:'cloudpat',pat:<id>,b:?} for the matching wire id from PATTERNS. Every
+start carries the brightness as b (box scale 5..180, mapped linearly onto HA's
+1..255). Turning off sends {cmd:'cloudpat',on:0}.
+
+Brightness changes: today's firmware takes b only on a start command, so a
+brightness change while on re-issues the last driven command with the new b
+(a single pattern restarts its phase, a cycle restarts at its first member,
+same as the phone page).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.components.light import ATTR_EFFECT, ColorMode, LightEntity, LightEntityFeature
+from homeassistant.components.light import ATTR_BRIGHTNESS, ATTR_EFFECT, ColorMode, LightEntity, LightEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DEFAULT_NAME, DOMAIN, PATTERNS
+from .const import DOMAIN, PATTERNS, box_to_ha_brightness, ha_to_box_brightness
+from .entity import SparkledEntity
 
 NAME_BY_ID = dict(PATTERNS)
 ID_BY_NAME = {name: pid for pid, name in PATTERNS}
@@ -36,31 +39,27 @@ async def async_setup_entry(
     async_add_entities([SparkledLight(data["hub"], data["coordinator"], entry)])
 
 
-class SparkledLight(CoordinatorEntity, LightEntity):
-    """The wall as an on/off lamp whose effects are the controller's patterns."""
+class SparkledLight(SparkledEntity, LightEntity):
+    """The wall as a dimmable lamp whose effects are the controller's patterns."""
 
-    _attr_color_mode = ColorMode.ONOFF
-    _attr_supported_color_modes = {ColorMode.ONOFF}
+    _attr_color_mode = ColorMode.BRIGHTNESS
+    _attr_supported_color_modes = {ColorMode.BRIGHTNESS}
     _attr_supported_features = LightEntityFeature.EFFECT
     _attr_name = None
 
     def __init__(self, hub, coordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator)
-        self._hub = hub
-        self._entry = entry
-        self._attr_unique_id = f"{entry.entry_id}_wall"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=entry.data.get("name", DEFAULT_NAME),
-            manufacturer="Sparkled",
-            entry_type=DeviceEntryType.SERVICE,
-            model="ESP32-C6 LED wall",
-            sw_version=hub.rig.get("bld") or "unknown",
-        )
+        super().__init__(hub, coordinator, entry, "wall")
 
     @property
     def is_on(self) -> bool:
         return bool(self._hub.running)
+
+    @property
+    def brightness(self) -> int | None:
+        # the commanded box brightness mapped back onto HA's 1..255 scale
+        if self._hub.brightness is None:
+            return None
+        return box_to_ha_brightness(self._hub.brightness)
 
     @property
     def effect_list(self) -> list[str]:
@@ -85,15 +84,25 @@ class SparkledLight(CoordinatorEntity, LightEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         effect = kwargs.get(ATTR_EFFECT)
-        if effect is None:
-            # no effect chosen: resume the last driven pattern, else the cycle
-            await self._hub.resume()
-        else:
+        ha_b = kwargs.get(ATTR_BRIGHTNESS)
+        box_b = ha_to_box_brightness(ha_b) if ha_b is not None else None
+        if effect is not None:
             pid = ID_BY_NAME.get(effect)
-            if pid is not None:  # unknown names are ignored, no unintended switch
-                await self._hub.set_pattern(pid)
-        self.coordinator.async_update_listeners()
+            if pid is None:  # unknown names are ignored, no unintended switch
+                return
+            if box_b is not None:
+                # staged first so the start command itself carries the new brightness
+                self._hub.stage_brightness(box_b)
+            await self._hub.set_pattern(pid)
+        elif box_b is not None and self._hub.running:
+            # brightness slider while on: re-issue the driven command with the new b
+            await self._hub.set_brightness(box_b)
+        else:
+            if box_b is not None:
+                self._hub.stage_brightness(box_b)
+            await self._hub.resume()
+        self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._hub.stop()
-        self.coordinator.async_update_listeners()
+        self.async_write_ha_state()

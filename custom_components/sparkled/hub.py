@@ -2,10 +2,12 @@
 
 The box's front door is a plain ws://host:81/ws socket, one JSON command per
 line, every command echoed with an "id" the caller picks. This client holds ONE
-socket for the integration's life, handshakes with the page's own "hello"
-message, answers polls ({cmd:'patstat'} for the engine state) and sends
-{cmd:'cloudpat'} for pattern start/stop and {cmd:'all',off:1}/{cmd:'off'}? no:
-stop is a cloudpat command. Reconnects are the caller's problem.
+socket for the integration's life. It speaks: hello (greeting), patstat (the
+engine state), drv? (box status, stamped with our clock so the box's schedule
+runs on local time), cycle? (stored brightness and the per-pattern dwell/speed
+tables), cloudpat (start/stop/pattern, brightness b on a start, and the live
+dwell+spd table update) and sched (the two schedule windows). Reconnects are
+the caller's problem.
 """
 
 from __future__ import annotations
@@ -18,7 +20,17 @@ from typing import Any
 
 import aiohttp
 
-from .const import DEFAULT_PORT, DEFAULT_POLL
+from .const import (
+    BOX_B_MAX,
+    BOX_B_MIN,
+    DEFAULT_PORT,
+    DEFAULT_POLL,
+    DWELL_MAX,
+    DWELL_MIN,
+    MINUTES_PER_DAY,
+    SPEED_MAX,
+    SPEED_MIN,
+)
 
 LOGGER = logging.getLogger(__package__)
 
@@ -29,6 +41,11 @@ GREETING_BUILD = "ha-sparkled"
 # every ~5 s). Once the engine is stopped, age grows without bound. This
 # threshold is twice a healthy poll cycle: "running" means we saw fresh windows.
 AGE_RUNNING_MS = DEFAULT_POLL * 2000
+
+
+def _csv_ints(raw: Any) -> list[int]:
+    """cycle? d / s arrive as comma-joined int strings; a trailing comma is ignored."""
+    return [int(x) for x in str(raw).split(",") if x != ""]
 
 
 class LedWallHub:
@@ -59,6 +76,29 @@ class LedWallHub:
         # upgrade needs a wire surface that says who stopped or what changed).
         self.last_pat: int | None = None
 
+        # Brightness in the box's own 5..180 scale, seeded from cycle? on
+        # connect and updated by our own commands. Today's firmware takes b
+        # only on a start command and does not report it in patstat, so this is
+        # the commanded value (cycle? b is sPatB, the box's live copy of it).
+        self.brightness: int | None = None
+        # The box's stored 23-slot per-pattern tables (cycle? d / s); the box
+        # owns them, speed/dwell edits are read-modify-write against cycle?.
+        self.dwell: list[int] = []
+        self.speeds: list[int] = []
+        # The box's two schedule windows from drv? sch: [[on, start, stop] x2],
+        # minutes since local midnight, None until the first drv? reply.
+        self.schedule: list[list[int]] | None = None
+        # HA's local UTC offset in minutes; the integration sets it so every
+        # drv? poll can seed the box's clock (it has no RTC).
+        self.tz_minutes: int = 0
+        # What the last command drove: "pat" (one pattern), "cycle" (the box's
+        # stored set) or None when stopped. Brightness changes re-issue it.
+        self._mode: str | None = None
+        # Table edits are refresh-cycle? + edit + send; without a lock two
+        # concurrent writes would each edit a read taken before the other's
+        # edit and the second send would silently revert the first on the box.
+        self._table_lock = asyncio.Lock()
+
         # Commanded-state overlay. The box obeys cloudpat on:0/cyc:1/pat:N at
         # once, but its last COMPLETED paint window keeps reading the OLD
         # state (fresh, and with the OLD pattern id) for a few seconds
@@ -88,6 +128,12 @@ class LedWallHub:
             raise ConnectionError(f"no hello: {hello}")
         self.rig = {k: hello.get(k) for k in ("px", "nStr", "nPerStr", "nStrSel", "ap", "bld")}
         LOGGER.debug("hello: %s", hello)
+        # seed the stored brightness and the cycle tables from the box; a box
+        # that cannot answer this must still connect, the values refresh later
+        try:
+            await self.refresh_cycle()
+        except Exception:  # noqa: BLE001: the extra read is a seed, not a gate
+            LOGGER.warning("cycle? seed failed on connect", exc_info=True)
         return hello
 
     async def close(self) -> None:
@@ -149,9 +195,32 @@ class LedWallHub:
     # ------------------------------------------------------------------ polls
 
     async def poll(self) -> dict[str, Any]:
-        """One engine-state poll. Runs inside the coordinator every cycle."""
+        """One engine-state poll plus box status. Runs inside the coordinator every cycle."""
         await self.send({"cmd": "patstat"})
+        # the box has no RTC: every drv? carries our clock seed, the same trick
+        # the phone page uses, and its sch reply keeps the schedule entities true
+        now = time.time()
+        drv = await self.send(
+            {"cmd": "drv?", "e": int(now), "ems": int(now * 1000), "tz": int(self.tz_minutes)}
+        )
+        self._absorb_drv(drv)
         return self.state
+
+    def _absorb_drv(self, reply: dict[str, Any]) -> None:
+        """A drv? reply: its sch is [[on, start, stop] x2], minutes local midnight."""
+        sch = reply.get("sch")
+        if isinstance(sch, list) and len(sch) == 2 and all(isinstance(row, list) and len(row) >= 3 for row in sch):
+            self.schedule = [[int(v) for v in row[:3]] for row in sch]
+
+    async def refresh_cycle(self, *, with_brightness: bool = True) -> None:
+        """Read the box's stored cycle description: brightness and the dwell/speed tables."""
+        reply = await self.send({"cmd": "cycle?"})
+        cyc = reply.get("cyc") or {}
+        if with_brightness and isinstance(cyc.get("b"), int):
+            self.brightness = max(BOX_B_MIN, min(BOX_B_MAX, int(cyc["b"])))
+        # cycle? d / s arrive as comma-joined int strings, one slot per wire id
+        self.dwell = _csv_ints(cyc.get("d", ""))
+        self.speeds = _csv_ints(cyc.get("s", ""))
 
     @property
     def running(self) -> bool:
@@ -190,7 +259,9 @@ class LedWallHub:
             return None
         if self._cmd_pending == "on" and self._cmd_pat is not None:
             return self._cmd_pat
-        return self.pattern_id
+        # -1 is the wire's "no pattern": after a cycle start from stopped the
+        # overlay says running while the last window still reports no pattern
+        return self.pattern_id if self.pattern_id >= 0 else None
 
     @property
     def state(self) -> dict[str, Any]:
@@ -206,13 +277,40 @@ class LedWallHub:
     # ------------------------------------------------------------------ control
 
     # COMMAND SURFACE: on/off = cloudpat cyc:1 / on:0, patterns = cloudpat
-    # pat:N. Brightness ({'b':} rides on those commands later) is deliberately
-    # not here and stays fenced out of the self-check's wire guards.
+    # pat:N; a start carries the known brightness as b. Per-pattern speed and
+    # dwell ride the dwell+spd arrays (live, no restart); schedule rides sched.
+
+    def _with_b(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """A start message carries our brightness when known (the box defaults to 180 without one)."""
+        if self.brightness is not None:
+            payload["b"] = self.brightness
+        return payload
+
+    def stage_brightness(self, box_b: int) -> None:
+        """Store a brightness without commanding it: the next start will carry it."""
+        self.brightness = max(BOX_B_MIN, min(BOX_B_MAX, int(box_b)))
+
+    async def set_brightness(self, box_b: int) -> None:
+        """Brightness change while on: re-issue what was last driven so the box takes the new b.
+
+        Today's firmware takes b only on a start command, so a single pattern
+        restarts its phase and a cycle restarts at its first member (the phone
+        page does the same). A wall started by someone else (the page) gets its
+        reported pattern re-issued instead. While off this only stores the value.
+        """
+        self.stage_brightness(box_b)
+        if self._mode == "pat" and self.last_pat is not None:
+            await self.set_pattern(self.last_pat)
+        elif self._mode == "cycle":
+            await self.resume_cycle()
+        elif self.shown_pattern is not None:
+            await self.set_pattern(self.shown_pattern)
 
     async def resume_cycle(self) -> None:
         """Turn the wall ON over the controller's OWN stored cycle: the panel's
         cycle machinery, schedule and stored pattern set stay box-owned."""
-        await self.send({"cmd": "cloudpat", "cyc": 1})
+        await self.send(self._with_b({"cmd": "cloudpat", "cyc": 1}))
+        self._mode = "cycle"
         self._cmd_pending = "on"
         self._cmd_pat = None  # the box picks the patterns; no commanded id to confirm
         self._cmd_at = time.monotonic()
@@ -220,8 +318,9 @@ class LedWallHub:
     async def set_pattern(self, pat: int) -> None:
         """Start one cloud pattern by wire id (the engine runs on with that
         pattern, so a pattern command is also a turn-on)."""
-        await self.send({"cmd": "cloudpat", "pat": pat})
+        await self.send(self._with_b({"cmd": "cloudpat", "pat": pat}))
         self.last_pat = pat
+        self._mode = "pat"
         self._cmd_pending = "on"
         self._cmd_pat = pat
         self._cmd_at = time.monotonic()
@@ -239,7 +338,81 @@ class LedWallHub:
         """Stop the engine and clear the controller's stored intent: a HA off
         is a real off, not a suspended state."""
         await self.send({"cmd": "cloudpat", "on": 0})
+        self._mode = None
         self._cmd_pending = "off"
         self._cmd_pat = None
         self._cmd_at = time.monotonic()
+
+    # ------------------------------------------------- per-pattern speed/dwell
+
+    def _slot(self, pat: int) -> bool:
+        """True when the cycle tables hold a slot for wire id pat."""
+        return 0 <= pat < len(self.dwell) and pat < len(self.speeds)
+
+    def speed_for(self, pat: int) -> int | None:
+        return self.speeds[pat] if self._slot(pat) else None
+
+    def dwell_for(self, pat: int) -> int | None:
+        return self.dwell[pat] if self._slot(pat) else None
+
+    async def _send_tables(self) -> None:
+        """Push both tables in the one message shape the box live-applies (no restart, no mask/order)."""
+        await self.send({"cmd": "cloudpat", "dwell": self.dwell, "spd": self.speeds})
+
+    async def _edit_table(self, table: str, pat: int, value: int, lo: int, hi: int) -> None:
+        """Read-modify-write one slot of the box's dwell or speed table, live.
+
+        Locked: concurrent edits would otherwise clobber each other's slot on the
+        box (each sends the whole table from a read taken before the other edit).
+        The refresh skips brightness: a table edit must not re-seed a value the
+        commanded-brightness model owns.
+        """
+        async with self._table_lock:
+            await self.refresh_cycle(with_brightness=False)
+            if not self._slot(pat):
+                raise ValueError(f"pattern {pat} has no cycle slot on the box")
+            target = self.speeds if table == "speed" else self.dwell
+            target[pat] = max(lo, min(hi, int(value)))
+            await self._send_tables()
+
+    async def set_pattern_speed(self, pat: int, pct: int) -> None:
+        """Speed percent (0..400, factor = pct*0.08): fresh read, edit one slot, live write."""
+        await self._edit_table("speed", pat, pct, SPEED_MIN, SPEED_MAX)
+
+    async def set_pattern_dwell(self, pat: int, secs: int) -> None:
+        """Dwell seconds (1..600): fresh read, edit one slot, live write."""
+        await self._edit_table("dwell", pat, secs, DWELL_MIN, DWELL_MAX)
+
+    # ------------------------------------------------------------- schedule
+
+    async def set_schedule(
+        self,
+        idx: int,
+        *,
+        on: bool | None = None,
+        start: int | None = None,
+        stop: int | None = None,
+    ) -> None:
+        """Write one schedule window's changed fields; the box persists and acks.
+
+        Minutes are since local midnight; the box's schedule is only trustworthy
+        because every poll seeds its clock (see poll()).
+        """
+        if idx not in (0, 1):
+            raise ValueError(f"schedule window {idx} does not exist")
+        # wire key -> column in drv? sch rows [on, start, stop]
+        columns = {"on": 0, "start": 1, "stop": 2}
+        changes: dict[str, int] = {}
+        if on is not None:
+            changes["on"] = 1 if on else 0
+        if start is not None:
+            changes["start"] = int(start) % MINUTES_PER_DAY
+        if stop is not None:
+            changes["stop"] = int(stop) % MINUTES_PER_DAY
+        await self.send({"cmd": "sched", "idx": idx, **changes})
+        # optimistic local copy; the next drv? poll confirms the box's version. An
+        # unknown schedule stays unknown rather than inventing 00:00 windows.
+        if self.schedule is not None:
+            for key, value in changes.items():
+                self.schedule[idx][columns[key]] = value
 
