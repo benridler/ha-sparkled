@@ -10,13 +10,13 @@ DOMAIN = "sparkled"
 
 PATTERNS: tuple[tuple[int, str], ...] = (
     (0, "Nativity"),
-    (1, "Sky Burst"),
+    (1, "Fireworks"),
     (2, "Ripple"),
     (3, "Sparkle"),
     (4, "Jesus Is Reason"),
     (5, "Spiral Swirl"),
     (6, "Happy Xmas"),
-    (7, "Fireworks"),
+    (7, "Rings"),
     (8, "Starfield"),
     (9, "Dusk Wash"),
     (10, "String Chase"),
